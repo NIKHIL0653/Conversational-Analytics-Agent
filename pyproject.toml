@@ -1,0 +1,65 @@
+[project]
+name = "finquery"
+version = "0.1.0"
+description = "Enterprise conversational analytics agent for financial banking"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    # Agent orchestration
+    "langgraph>=0.2.70",
+    "langchain-google-genai>=2.0.11",
+    "langchain-core>=0.3.0",
+    # LLM + Pydantic structured outputs
+    "pydantic>=2.7.0",
+    "pydantic-settings>=2.4.0",
+    # API
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    # UI
+    "streamlit>=1.40.0",
+    "altair>=5.4.0",
+    # SQL safety
+    "sqlglot>=25.0.0",
+    # Data warehouse
+    "duckdb>=1.1.0",
+    "google-cloud-bigquery>=3.26.0",
+    "db-dtypes>=1.3.0",
+    # Data processing
+    "pandas>=2.2.0",
+    # HTTP client (Streamlit -> FastAPI)
+    "httpx>=0.27.0",
+    # Config & utilities
+    "pyyaml>=6.0.2",
+    "python-dotenv>=1.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "httpx>=0.27.0",
+    "ruff>=0.8.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/finquery"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+]

@@ -1,0 +1,19 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Secrets & credentials (NEVER commit)
+.env
+credentials/
+
+# Local databases & caches
+data/
+.pytest_cache/
+.ruff_cache/

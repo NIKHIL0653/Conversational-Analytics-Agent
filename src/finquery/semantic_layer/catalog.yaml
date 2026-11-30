@@ -1,0 +1,187 @@
+tables:
+  - name: branches
+    description: >
+      Physical bank branches. Each branch belongs to a region and city.
+      This is the master dimension for geographic analysis.
+    allowed: true
+    columns:
+      - name: branch_id
+        type: INTEGER
+        description: Unique surrogate key for the branch.
+        primary_key: true
+      - name: branch_name
+        type: VARCHAR
+        description: Human-readable branch name.
+      - name: region
+        type: VARCHAR
+        description: Geographic region (North, South, East, or West).
+      - name: city
+        type: VARCHAR
+        description: City where the branch is located.
+      - name: opened_date
+        type: DATE
+        description: Date the branch was first opened.
+
+  - name: customers
+    description: >
+      Registered bank customers. Contains business-segment attributes
+      (credit_score, segment) and PII columns (full_name, email) that
+      must never be returned raw in query results.
+    allowed: true
+    columns:
+      - name: customer_id
+        type: INTEGER
+        description: Unique surrogate key for the customer.
+        primary_key: true
+      - name: full_name
+        type: VARCHAR
+        description: Customer full name. PII - do not expose in results.
+        pii: true
+      - name: email
+        type: VARCHAR
+        description: Customer email address. PII - do not expose in results.
+        pii: true
+      - name: segment
+        type: VARCHAR
+        description: Customer segment (Retail, SME, Corporate, or Private).
+      - name: credit_score
+        type: INTEGER
+        description: FICO-style credit score ranging from 300 to 850.
+      - name: branch_id
+        type: INTEGER
+        description: Foreign key to branches (home branch of the customer).
+      - name: onboarded_date
+        type: DATE
+        description: Date the customer first opened a relationship with the bank.
+
+  - name: accounts
+    description: >
+      Bank accounts held by customers. One customer can have multiple accounts
+      of different types (Savings, Checking, Fixed Deposit, Current).
+    allowed: true
+    columns:
+      - name: account_id
+        type: INTEGER
+        description: Unique surrogate key for the account.
+        primary_key: true
+      - name: customer_id
+        type: INTEGER
+        description: Foreign key to customers.
+      - name: account_type
+        type: VARCHAR
+        description: Account type (Savings, Checking, Fixed Deposit, or Current).
+      - name: balance
+        type: DECIMAL
+        description: Current account balance in USD.
+      - name: status
+        type: VARCHAR
+        description: Account status (Active, Dormant, or Closed).
+      - name: opened_date
+        type: DATE
+        description: Date the account was opened.
+
+  - name: transactions
+    description: >
+      Individual financial transactions posted against accounts.
+      Each row is one debit or credit event.
+    allowed: true
+    columns:
+      - name: transaction_id
+        type: INTEGER
+        description: Unique surrogate key for the transaction.
+        primary_key: true
+      - name: account_id
+        type: INTEGER
+        description: Foreign key to accounts.
+      - name: txn_date
+        type: DATE
+        description: Date the transaction was posted.
+      - name: amount
+        type: DECIMAL
+        description: Transaction amount in USD (always positive; use txn_type for direction).
+      - name: txn_type
+        type: VARCHAR
+        description: Transaction direction - either Credit or Debit.
+      - name: merchant_category
+        type: VARCHAR
+        description: >
+          Merchant category label - one of Groceries, Utilities, Travel,
+          Dining, Healthcare, Retail, ATM, Salary, or Transfer.
+      - name: channel
+        type: VARCHAR
+        description: Transaction channel (Mobile, Branch, ATM, or Online).
+
+  - name: loans
+    description: >
+      Loan accounts issued to customers. Tracks loan type, outstanding balance,
+      interest rate, and delinquency (days_past_due). Primary table for
+      credit risk and portfolio analysis.
+    allowed: true
+    columns:
+      - name: loan_id
+        type: INTEGER
+        description: Unique surrogate key for the loan.
+        primary_key: true
+      - name: customer_id
+        type: INTEGER
+        description: Foreign key to customers.
+      - name: loan_type
+        type: VARCHAR
+        description: Loan product type (Home, Auto, Personal, Business, or Education).
+      - name: principal_amount
+        type: DECIMAL
+        description: Original disbursed loan amount in USD.
+      - name: interest_rate
+        type: DECIMAL
+        description: Annual interest rate as a percentage (e.g., 7.5 means 7.5 percent).
+      - name: outstanding_balance
+        type: DECIMAL
+        description: Current unpaid principal balance in USD.
+      - name: status
+        type: VARCHAR
+        description: Loan lifecycle status (Active, Closed, Defaulted, or Restructured).
+      - name: disbursed_date
+        type: DATE
+        description: Date the loan was first disbursed.
+      - name: days_past_due
+        type: INTEGER
+        description: >
+          Number of days the most recent payment is overdue.
+          0 means current; 30 or more means delinquent; 90 or more means non-performing.
+
+metrics:
+  - name: Delinquency Rate
+    description: >
+      Percentage of loans where the borrower is 30 or more days past due.
+    sql_template: >
+      COUNT(CASE WHEN days_past_due >= 30 THEN 1 END) * 100.0 / COUNT(*) AS delinquency_rate
+
+  - name: Non-Performing Loan Rate
+    description: >
+      Percentage of loans that are 90 or more days past due (non-performing).
+    sql_template: >
+      COUNT(CASE WHEN days_past_due >= 90 THEN 1 END) * 100.0 / COUNT(*) AS npl_rate
+
+  - name: Loan Portfolio Exposure
+    description: >
+      Total outstanding balance across all active loans.
+    sql_template: >
+      SUM(outstanding_balance) AS loan_portfolio_exposure
+
+  - name: Net Transaction Volume
+    description: >
+      Total credits minus total debits in a period (net cash flow).
+    sql_template: >
+      SUM(CASE WHEN txn_type = 'Credit' THEN amount ELSE -amount END) AS net_transaction_volume
+
+  - name: Average Credit Score
+    description: >
+      Average FICO-style credit score across a customer segment or branch.
+    sql_template: >
+      AVG(credit_score) AS avg_credit_score
+
+  - name: Account Activation Rate
+    description: >
+      Percentage of accounts that are Active (vs Dormant or Closed).
+    sql_template: >
+      COUNT(CASE WHEN status = 'Active' THEN 1 END) * 100.0 / COUNT(*) AS activation_rate
