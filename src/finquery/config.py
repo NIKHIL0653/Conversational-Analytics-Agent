@@ -22,9 +22,27 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # --- LLM ---
-    gemini_api_key: str = Field(..., description="Google Gemini API key")
-    gemini_model: str = Field("gemini-3.1-flash-lite", description="Gemini model name")
+    # --- LLM & Model Tiering (Free-Tier Multi-Provider Failover) ---
+    gemini_api_key: str = Field("", description="Google Gemini API key (free tier)")
+    gemini_model: str = Field("gemini-3.1-flash-lite", description="Default/fast Gemini model")
+    gemini_fast_model: str = Field("gemini-3.1-flash-lite", description="Fast tier for intent & report")
+    gemini_reasoning_model: str = Field("gemini-3.7-flash", description="Reasoning tier for SQL gen")
+
+    # Optional free-tier failover providers
+    groq_api_key: str | None = Field(None, description="Groq API key (free tier failover)")
+    groq_fast_model: str = Field("llama-3.1-8b-instant")
+    groq_reasoning_model: str = Field("llama-3.3-70b-versatile")
+
+    openrouter_api_key: str | None = Field(None, description="OpenRouter API key (:free models)")
+    openrouter_fast_model: str = Field("meta-llama/llama-3.1-8b-instruct:free")
+    openrouter_reasoning_model: str = Field("meta-llama/llama-3.3-70b-instruct:free")
+
+    # --- Schema RAG & Semantic Caching ---
+    schema_top_k: int = Field(3, description="Top-k tables retrieved per query")
+    semantic_cache_enabled: bool = Field(True)
+    semantic_cache_ttl_seconds: int = Field(3600)
+    semantic_cache_threshold: float = Field(0.88)
+    redis_url: str | None = Field(None, description="Optional Redis URL; defaults to SQLite")
 
     # --- Warehouse ---
     warehouse_backend: WarehouseBackend = Field(WarehouseBackend.DUCKDB)

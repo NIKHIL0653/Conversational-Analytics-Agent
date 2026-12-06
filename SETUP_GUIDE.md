@@ -32,6 +32,11 @@ FinQuery uses Google Gemini (`gemini-3.1-flash-lite`, with automatic fallbacks) 
 3. Click **"Create API key"** (select an existing Google Cloud project or create a new one when prompted).
 4. Copy the generated key (starts with `AIza...`).
 
+### Step 2b (Optional): Free-Tier Multi-Provider Failover Keys
+If Gemini hits rate limits or `503` high-demand spikes, FinQuery automatically fails over to free-tier **Groq** and **OpenRouter** models:
+1. **Groq (Free Tier)**: Go to [https://console.groq.com/keys](https://console.groq.com/keys) → **Create API Key** → paste into `GROQ_API_KEY=` in `.env`.
+2. **OpenRouter (`:free` models)**: Go to [https://openrouter.ai/keys](https://openrouter.ai/keys) → **Create Key** → paste into `OPENROUTER_API_KEY=` in `.env`.
+
 ---
 
 ## Step 3: Create Your `.env` File (Local DuckDB Mode)
@@ -42,16 +47,23 @@ Copy `.env.example` to `.env`:
 Copy-Item .env.example .env
 ```
 
-Open `.env` and paste your Gemini API key:
+Open `.env` and paste your Gemini API key (and optional failover keys):
 
 ```env
 GEMINI_API_KEY=AIzaSy...your-key-here...
 GEMINI_MODEL=gemini-3.1-flash-lite
+GEMINI_FAST_MODEL=gemini-3.1-flash-lite
+GEMINI_REASONING_MODEL=gemini-3.7-flash
+
+GROQ_API_KEY=
+OPENROUTER_API_KEY=
+
+SCHEMA_TOP_K=3
+SEMANTIC_CACHE_ENABLED=true
+SEMANTIC_CACHE_TTL_SECONDS=3600
 
 WAREHOUSE_BACKEND=duckdb
 DUCKDB_PATH=./data/finquery.duckdb
-
-API_BASE_URL=http://localhost:8000
 ```
 
 > **That's it for Local Mode!** On first startup, FinQuery automatically creates `./data/finquery.duckdb` and seeds 5 banking tables (`branches`, `customers`, `accounts`, `transactions`, `loans`).
@@ -60,20 +72,14 @@ API_BASE_URL=http://localhost:8000
 
 ## Step 4: Run the Application
 
-Open **two terminals** inside `C:\Users\nikhil\Projects\finquery-agent`:
+Inside `C:\Users\nikhil\Projects\finquery-agent`, run:
 
-**Terminal 1 — FastAPI Backend**
 ```powershell
 uv run uvicorn finquery.api.main:app --reload --port 8000
 ```
-- API Docs (Swagger UI): [http://localhost:8000/docs](http://localhost:8000/docs)
-- Health Check: [http://localhost:8000/api/v1/health](http://localhost:8000/api/v1/health)
-
-**Terminal 2 — Streamlit Frontend**
-```powershell
-uv run streamlit run src/finquery/frontend/app.py
-```
-- Opens automatically at [http://localhost:8501](http://localhost:8501)
+- **Web UI**: [http://localhost:8000](http://localhost:8000)
+- **API Docs (Swagger UI)**: [http://localhost:8000/docs](http://localhost:8000/docs)
+- **Health Check & Routing**: [http://localhost:8000/api/v1/health](http://localhost:8000/api/v1/health)
 
 ---
 

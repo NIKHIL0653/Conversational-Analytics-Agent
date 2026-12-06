@@ -12,6 +12,7 @@ minimal and makes the audit trail easy to demonstrate in interviews.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -25,6 +26,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     session_id  TEXT NOT NULL,
     role        TEXT NOT NULL,  -- 'user' or 'assistant'
     content     TEXT NOT NULL,
+    payload     TEXT,           -- Optional JSON ChatResponse for rich history
     created_at  TEXT NOT NULL
 );"""
 
@@ -50,6 +52,10 @@ def _db():
     try:
         con.execute(CREATE_SESSIONS)
         con.execute(CREATE_AUDIT)
+        # Safe migration for existing DBs created before `payload` column
+        cols = {r[1] for r in con.execute("PRAGMA table_info(sessions)").fetchall()}
+        if "payload" not in cols:
+            con.execute("ALTER TABLE sessions ADD COLUMN payload TEXT")
         con.commit()
         yield con
         con.commit()
@@ -63,21 +69,66 @@ def _now() -> str:
 
 # ── Session history ──────────────────────────────────────────────────────────
 
-def append_message(session_id: str, role: str, content: str) -> None:
+def append_message(
+    session_id: str,
+    role: str,
+    content: str,
+    payload: dict[str, Any] | None = None,
+) -> None:
+    payload_json = json.dumps(payload, default=str) if payload is not None else None
     with _db() as con:
         con.execute(
-            "INSERT INTO sessions (session_id, role, content, created_at) VALUES (?,?,?,?)",
-            (session_id, role, content, _now()),
+            "INSERT INTO sessions (session_id, role, content, payload, created_at) VALUES (?,?,?,?,?)",
+            (session_id, role, content, payload_json, _now()),
         )
 
 
-def get_history(session_id: str) -> list[dict[str, str]]:
+def get_history(session_id: str) -> list[dict[str, Any]]:
     with _db() as con:
         rows = con.execute(
-            "SELECT role, content, created_at FROM sessions WHERE session_id=? ORDER BY rowid",
+            "SELECT role, content, payload, created_at FROM sessions WHERE session_id=? ORDER BY rowid",
             (session_id,),
         ).fetchall()
+    result: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        if item.get("payload"):
+            try:
+                item["payload"] = json.loads(item["payload"])
+            except Exception:
+                item["payload"] = None
+        result.append(item)
+    return result
+
+
+def list_sessions(limit: int = 30) -> list[dict[str, Any]]:
+    """Return recent chat sessions with their first user message as title."""
+    with _db() as con:
+        rows = con.execute(
+            """
+            SELECT
+                s.session_id,
+                COALESCE(
+                    (SELECT content FROM sessions s2
+                     WHERE s2.session_id = s.session_id AND s2.role = 'user'
+                     ORDER BY s2.rowid ASC LIMIT 1),
+                    'New Chat'
+                ) AS title,
+                MAX(s.created_at) AS updated_at,
+                COUNT(*) AS message_count
+            FROM sessions s
+            GROUP BY s.session_id
+            ORDER BY MAX(s.rowid) DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
     return [dict(r) for r in rows]
+
+
+def delete_session(session_id: str) -> None:
+    with _db() as con:
+        con.execute("DELETE FROM sessions WHERE session_id=?", (session_id,))
 
 
 # ── Audit log ────────────────────────────────────────────────────────────────

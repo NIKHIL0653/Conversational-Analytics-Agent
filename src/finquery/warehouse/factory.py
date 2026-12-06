@@ -23,6 +23,7 @@ def get_warehouse() -> WarehouseAdapter:
             project_id=settings.bq_project_id,
             dataset=settings.bq_dataset,
             max_bytes_billed=settings.bq_max_bytes_billed,
+            credentials_path=settings.google_application_credentials,
         )
 
     # Default: DuckDB

@@ -7,11 +7,12 @@ without touching agent logic.
 """
 from __future__ import annotations
 
-from finquery.semantic_layer.loader import load_catalog
+from finquery.config import settings
+from finquery.semantic_layer.retriever import retrieve_relevant_schema
 
 
-def _schema_ctx() -> str:
-    return load_catalog().format_schema_context()
+def _schema_ctx(query: str) -> str:
+    return retrieve_relevant_schema(query, top_k=settings.schema_top_k).formatted_context
 
 
 SYSTEM_PERSONA = """You are FinQuery, an expert conversational analytics assistant for a retail and commercial bank.
@@ -28,7 +29,7 @@ Guiding principles:
 def assess_intent_prompt(conversation_history: str) -> str:
     return f"""{SYSTEM_PERSONA}
 
-{_schema_ctx()}
+{_schema_ctx(conversation_history)}
 
 ## YOUR TASK
 Review the conversation below and assess the user's latest question.
@@ -55,7 +56,7 @@ Fix the error and produce a corrected SQL statement.
 """
     return f"""{SYSTEM_PERSONA}
 
-{_schema_ctx()}
+{_schema_ctx(conversation_history)}
 
 ## YOUR TASK
 Write a correct, efficient SQL SELECT statement that answers the user's question.

@@ -13,18 +13,32 @@ from __future__ import annotations
 
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel, Field
 
 from finquery.agent.graph import graph
+from finquery.agent.llm_router import get_routing_summary
+from finquery.cache.semantic_cache import get_semantic_cache
 from finquery.config import settings
-from finquery.observability.store import append_message, get_audit_logs, get_history, log_query
+from finquery.observability.store import (
+    append_message,
+    delete_session,
+    get_audit_logs,
+    get_history,
+    list_sessions,
+    log_query,
+)
 from finquery.semantic_layer.loader import load_catalog
 from finquery.warehouse.factory import get_warehouse
+
+FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 # ---------------------------------------------------------------------------
 # App setup
@@ -42,6 +56,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+if (FRONTEND_DIR / "static").exists():
+    app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR / "static")), name="static")
+
+
+@app.get("/", include_in_schema=False)
+def serve_frontend() -> FileResponse:
+    """Serve the single-page FinQuery web UI."""
+    return FileResponse(str(FRONTEND_DIR / "index.html"))
 
 
 # ---------------------------------------------------------------------------
@@ -90,6 +113,7 @@ class ChatResponse(BaseModel):
     # Populated on error/blocked
     error_message: str = ""
     latency_ms: float = 0.0
+    cache_hit: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -97,22 +121,32 @@ class ChatResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 def _is_llm_configured() -> bool:
-    key = (settings.gemini_api_key or "").strip()
-    return bool(key) and key != "your-gemini-api-key-here"
+    return bool(get_routing_summary()["active_providers"])
 
 
 @app.get("/api/v1/health", tags=["System"])
 def health() -> dict[str, Any]:
     """Health check: confirms the API is up and the warehouse is reachable."""
-    warehouse = get_warehouse()
-    db_ok = warehouse.health_check()
-    return {
+    db_ok = False
+    error_detail = None
+    try:
+        warehouse = get_warehouse()
+        db_ok = warehouse.health_check()
+    except Exception as e:
+        error_detail = str(e)
+
+    resp: dict[str, Any] = {
         "status": "ok" if db_ok else "degraded",
         "warehouse_backend": settings.warehouse_backend.value,
         "warehouse_connected": db_ok,
         "gemini_model": settings.gemini_model,
         "llm_configured": _is_llm_configured(),
+        "llm_routing": get_routing_summary(),
+        "semantic_cache_enabled": settings.semantic_cache_enabled,
     }
+    if error_detail:
+        resp["error"] = error_detail
+    return resp
 
 
 @app.get("/api/v1/schema", tags=["Metadata"])
@@ -125,6 +159,12 @@ def schema() -> dict[str, Any]:
     }
 
 
+@app.get("/api/v1/sessions", tags=["Sessions"])
+def sessions_list(limit: int = 30) -> dict[str, Any]:
+    """Returns recent chat sessions for the sidebar history."""
+    return {"sessions": list_sessions(limit=limit)}
+
+
 @app.get("/api/v1/sessions/{session_id}", tags=["Sessions"])
 def session_history(session_id: str) -> dict[str, Any]:
     """Returns the full conversation history for a session."""
@@ -132,11 +172,31 @@ def session_history(session_id: str) -> dict[str, Any]:
     return {"session_id": session_id, "messages": history}
 
 
+@app.delete("/api/v1/sessions/{session_id}", tags=["Sessions"])
+def session_delete(session_id: str) -> dict[str, Any]:
+    """Deletes a chat session from history."""
+    delete_session(session_id)
+    return {"deleted": True, "session_id": session_id}
+
+
 @app.get("/api/v1/audit", tags=["Observability"])
 def audit_logs(limit: int = 50) -> dict[str, Any]:
     """Returns recent query audit logs (most recent first)."""
     logs = get_audit_logs(limit=limit)
     return {"logs": logs}
+
+
+@app.get("/api/v1/cache/stats", tags=["Observability"])
+def cache_stats() -> dict[str, Any]:
+    """Returns semantic cache entry count and total hit count."""
+    return {"enabled": settings.semantic_cache_enabled, **get_semantic_cache().stats()}
+
+
+@app.delete("/api/v1/cache", tags=["Observability"])
+def cache_clear() -> dict[str, bool]:
+    """Clears the semantic query cache."""
+    get_semantic_cache().clear()
+    return {"cleared": True}
 
 
 @app.post("/api/v1/chat", response_model=ChatResponse, tags=["Agent"])
@@ -154,6 +214,28 @@ def chat(req: ChatRequest) -> ChatResponse:
 
     # Persist user message to audit store
     append_message(session_id, "user", req.message)
+
+    # ── Semantic Cache lookup (zero LLM cost on repeat executive queries) ─
+    backend_name = getattr(settings.warehouse_backend, "value", str(settings.warehouse_backend))
+    if settings.semantic_cache_enabled:
+        cached = get_semantic_cache().lookup(req.message, backend=backend_name)
+        if cached:
+            latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+            cached["session_id"] = session_id
+            cached["cache_hit"] = True
+            cached["latency_ms"] = latency_ms
+            resp = ChatResponse(**cached)
+            append_message(session_id, "assistant", resp.headline, payload=resp.model_dump())
+            log_query(
+                session_id,
+                req.message,
+                "cache_hit",
+                sql_generated=resp.sql,
+                guardrail_pass=True,
+                row_count=resp.row_count,
+                latency_ms=latency_ms,
+            )
+            return resp
 
     # Build initial state payload
     config = {"configurable": {"thread_id": session_id}}
@@ -213,28 +295,33 @@ def chat(req: ChatRequest) -> ChatResponse:
     if intent == "ambiguous":
         questions = final_state.get("clarifying_questions", [])
         options = final_state.get("suggested_options", [])
-        append_message(
-            session_id, "assistant",
-            "Clarifying questions: " + "; ".join(questions),
-        )
-        log_query(session_id, req.message, "clarification_needed", latency_ms=round(latency_ms, 2))
-        return ChatResponse(
+        resp = ChatResponse(
             session_id=session_id,
             status="clarification_needed",
             clarifying_questions=questions,
             suggested_options=options,
             latency_ms=round(latency_ms, 2),
         )
+        append_message(
+            session_id,
+            "assistant",
+            "Clarifying questions: " + "; ".join(questions),
+            payload=resp.model_dump(),
+        )
+        log_query(session_id, req.message, "clarification_needed", latency_ms=round(latency_ms, 2))
+        return resp
 
     # ── Out of scope ──────────────────────────────────────────────────────
     if intent == "out_of_scope":
-        log_query(session_id, req.message, "out_of_scope", latency_ms=round(latency_ms, 2))
-        return ChatResponse(
+        resp = ChatResponse(
             session_id=session_id,
             status="out_of_scope",
             error_message=report.get("out_of_scope_message", ""),
             latency_ms=round(latency_ms, 2),
         )
+        append_message(session_id, "assistant", resp.error_message, payload=resp.model_dump())
+        log_query(session_id, req.message, "out_of_scope", latency_ms=round(latency_ms, 2))
+        return resp
 
     # ── Blocked / max retries exhausted ──────────────────────────────────
     guardrail_error = final_state.get("guardrail_error", "")
@@ -242,17 +329,19 @@ def chat(req: ChatRequest) -> ChatResponse:
     if guardrail_error or exec_error:
         err = guardrail_error or exec_error
         sql = final_state.get("sql", "")
-        log_query(
-            session_id, req.message, "blocked",
-            sql_generated=sql, guardrail_pass=False, latency_ms=round(latency_ms, 2),
-        )
-        return ChatResponse(
+        resp = ChatResponse(
             session_id=session_id,
             status="blocked",
             sql=sql,
             error_message=err,
             latency_ms=round(latency_ms, 2),
         )
+        append_message(session_id, "assistant", err, payload=resp.model_dump())
+        log_query(
+            session_id, req.message, "blocked",
+            sql_generated=sql, guardrail_pass=False, latency_ms=round(latency_ms, 2),
+        )
+        return resp
 
     # ── Completed: executive report ───────────────────────────────────────
     sql = qr.get("sql", final_state.get("sql", ""))
@@ -260,15 +349,7 @@ def chat(req: ChatRequest) -> ChatResponse:
     cs_raw = report.get("chart_spec", {})
     chart_spec = ChartSpecOut(**cs_raw) if cs_raw else None
 
-    append_message(session_id, "assistant", report.get("headline", ""))
-    log_query(
-        session_id, req.message, "completed",
-        sql_generated=sql, guardrail_pass=True,
-        row_count=qr.get("row_count", 0),
-        latency_ms=round(latency_ms, 2),
-    )
-
-    return ChatResponse(
+    resp = ChatResponse(
         session_id=session_id,
         status="completed",
         headline=report.get("headline", ""),
@@ -284,3 +365,14 @@ def chat(req: ChatRequest) -> ChatResponse:
         execution_time_ms=qr.get("execution_time_ms", 0.0),
         latency_ms=round(latency_ms, 2),
     )
+    if settings.semantic_cache_enabled:
+        get_semantic_cache().store(req.message, backend=backend_name, payload=resp.model_dump())
+
+    append_message(session_id, "assistant", report.get("headline", ""), payload=resp.model_dump())
+    log_query(
+        session_id, req.message, "completed",
+        sql_generated=sql, guardrail_pass=True,
+        row_count=qr.get("row_count", 0),
+        latency_ms=round(latency_ms, 2),
+    )
+    return resp

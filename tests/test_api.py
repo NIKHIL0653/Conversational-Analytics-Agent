@@ -27,7 +27,8 @@ def patch_settings():
         patch("finquery.config.settings.warehouse_backend", WarehouseBackend.DUCKDB),
         patch("finquery.config.settings.duckdb_path", tmp_db),
         patch("finquery.config.settings.gemini_api_key", "test-key"),
-        patch("finquery.config.settings.gemini_model", "gemini-2.5-flash"),
+        patch("finquery.config.settings.gemini_model", "gemini-3.1-flash-lite"),
+        patch("finquery.config.settings.semantic_cache_enabled", False),
     ):
         # Clear the warehouse factory cache
         from finquery.warehouse.factory import get_warehouse
@@ -168,3 +169,22 @@ class TestChatEndpoint:
         msgs = resp.json()["messages"]
         assert len(msgs) >= 1
         assert msgs[0]["role"] == "user"
+
+    def test_frontend_served(self, client):
+        resp = client.get("/")
+        assert resp.status_code == 200
+        assert "FinQuery" in resp.text
+
+    def test_sessions_list_and_delete(self, client):
+        sid = str(uuid.uuid4())
+        with patch("finquery.api.main.graph") as mock_graph:
+            mock_graph.invoke.return_value = _make_completed_state(sid, "branch performance")
+            client.post("/api/v1/chat", json={"session_id": sid, "message": "branch performance"})
+        list_resp = client.get("/api/v1/sessions")
+        assert list_resp.status_code == 200
+        ids = {s["session_id"] for s in list_resp.json()["sessions"]}
+        assert sid in ids
+
+        del_resp = client.delete(f"/api/v1/sessions/{sid}")
+        assert del_resp.status_code == 200
+        assert del_resp.json()["deleted"] is True

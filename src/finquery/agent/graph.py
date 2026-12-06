@@ -28,10 +28,10 @@ import json
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage
-from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
 
+from finquery.agent.llm_router import ModelTier, get_structured_llm
 from finquery.agent.prompts import (
     assess_intent_prompt,
     generate_sql_prompt,
@@ -44,30 +44,8 @@ from finquery.guardrails.sql_validator import validate_sql
 from finquery.warehouse.factory import get_warehouse
 
 # ---------------------------------------------------------------------------
-# LLM factory helpers
+# Conversation helpers
 # ---------------------------------------------------------------------------
-
-_FALLBACK_MODELS = ["gemini-3.5-flash-lite", "gemini-3.7-flash", "gemini-3.1-flash-lite"]
-
-
-def _make_llm(model_name: str | None = None) -> ChatGoogleGenerativeAI:
-    return ChatGoogleGenerativeAI(
-        model=model_name or settings.gemini_model,
-        google_api_key=settings.gemini_api_key,
-        temperature=0,
-        max_retries=1,
-    )
-
-
-def _make_structured_llm(schema: type) -> Any:
-    """Create a structured-output runnable with automatic fallback models on 503."""
-    primary = _make_llm(settings.gemini_model).with_structured_output(schema)
-    fallbacks = [
-        _make_llm(m).with_structured_output(schema)
-        for m in _FALLBACK_MODELS
-        if m != settings.gemini_model
-    ]
-    return primary.with_fallbacks(fallbacks) if fallbacks else primary
 
 
 def _conversation_text(state: AgentState) -> str:
@@ -84,7 +62,7 @@ def _conversation_text(state: AgentState) -> str:
 # ---------------------------------------------------------------------------
 
 def node_assess_intent(state: AgentState) -> dict[str, Any]:
-    llm = _make_structured_llm(IntentAssessment)
+    llm = get_structured_llm(IntentAssessment, tier=ModelTier.FAST)
     prompt = assess_intent_prompt(_conversation_text(state))
     result: IntentAssessment = llm.invoke(prompt)
     return {
@@ -131,7 +109,7 @@ def node_out_of_scope(state: AgentState) -> dict[str, Any]:
 
 def node_generate_sql(state: AgentState) -> dict[str, Any]:
     previous_error = state.get("guardrail_error", "") or state.get("execution_error", "")
-    llm = _make_structured_llm(SQLPlan)
+    llm = get_structured_llm(SQLPlan, tier=ModelTier.REASONING)
     prompt = generate_sql_prompt(_conversation_text(state), previous_error=previous_error)
     plan: SQLPlan = llm.invoke(prompt)
     return {
@@ -148,7 +126,7 @@ def node_generate_sql(state: AgentState) -> dict[str, Any]:
 
 def node_validate_sql(state: AgentState) -> dict[str, Any]:
     sql = state.get("sql", "")
-    result = validate_sql(sql, dialect="duckdb")
+    result = validate_sql(sql, dialect=settings.warehouse_backend.value)
     if result.passed:
         return {"sql": result.safe_sql, "guardrail_error": ""}
     else:
@@ -192,7 +170,7 @@ def node_synthesize_report(state: AgentState) -> dict[str, Any]:
     preview_rows = rows[:10]
     result_preview = json.dumps(preview_rows, default=str, indent=2)
 
-    llm = _make_structured_llm(ExecutiveReport)
+    llm = get_structured_llm(ExecutiveReport, tier=ModelTier.FAST)
     prompt = synthesize_report_prompt(
         conversation_history=_conversation_text(state),
         sql=sql,

@@ -21,14 +21,25 @@ class BigQueryAdapter(WarehouseAdapter):
         project_id: str,
         dataset: str,
         max_bytes_billed: int = 1_073_741_824,  # 1 GB default
+        credentials_path: str | None = None,
     ) -> None:
         # Lazy import so DuckDB-only setups don't need GCP libs installed
+        from pathlib import Path
         from google.cloud import bigquery  # type: ignore
+        from google.oauth2 import service_account  # type: ignore
 
         self.project_id = project_id
         self.dataset = dataset
         self.max_bytes_billed = max_bytes_billed
-        self.client = bigquery.Client(project=project_id)
+
+        credentials = None
+        if credentials_path:
+            cred_file = Path(credentials_path)
+            if not cred_file.exists():
+                raise FileNotFoundError(f"BigQuery credentials file not found: {cred_file.resolve()}")
+            credentials = service_account.Credentials.from_service_account_file(str(cred_file))
+
+        self.client = bigquery.Client(project=project_id, credentials=credentials)
         self._bq = bigquery
 
     # ------------------------------------------------------------------

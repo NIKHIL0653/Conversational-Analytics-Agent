@@ -31,6 +31,8 @@ dependencies = [
     # Config & utilities
     "pyyaml>=6.0.2",
     "python-dotenv>=1.0.0",
+    "langchain-groq>=1.2.1",
+    "langchain-openai>=1.8.5",
 ]
 
 [project.optional-dependencies]
