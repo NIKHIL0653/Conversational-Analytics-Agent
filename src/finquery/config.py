@@ -28,14 +28,11 @@ class Settings(BaseSettings):
     gemini_fast_model: str = Field("gemini-3.1-flash-lite", description="Fast tier for intent & report")
     gemini_reasoning_model: str = Field("gemini-3.7-flash", description="Reasoning tier for SQL gen")
 
-    # Optional free-tier failover providers
-    groq_api_key: str | None = Field(None, description="Groq API key (free tier failover)")
-    groq_fast_model: str = Field("llama-3.1-8b-instant")
-    groq_reasoning_model: str = Field("llama-3.3-70b-versatile")
-
-    openrouter_api_key: str | None = Field(None, description="OpenRouter API key (:free models)")
-    openrouter_fast_model: str = Field("meta-llama/llama-3.1-8b-instruct:free")
-    openrouter_reasoning_model: str = Field("meta-llama/llama-3.3-70b-instruct:free")
+    # Optional free-tier failover provider: NVIDIA NIM (Nemotron)
+    nvidia_api_key: str | None = Field(None, description="NVIDIA NIM API key (free tier failover)")
+    nvidia_base_url: str = Field("https://integrate.api.nvidia.com/v1")
+    nvidia_fast_model: str = Field("nvidia/nemotron-3.5-lightning-30b-a3b")
+    nvidia_reasoning_model: str = Field("nvidia/nemotron-3.5-super-vl-120b-a12b")
 
     # --- Schema RAG & Semantic Caching ---
     schema_top_k: int = Field(3, description="Top-k tables retrieved per query")

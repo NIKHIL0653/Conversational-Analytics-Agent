@@ -1,20 +1,22 @@
 """
-LLM Router — Model Tiering & Free Multi-Provider Failover
-----------------------------------------------------------
-Right-sizes models per LangGraph node and chains free-tier providers:
+LLM Router — Model Tiering & Free-Tier Failover (Gemini + NVIDIA NIM)
+---------------------------------------------------------------------
+Routes each LangGraph step to an appropriately sized free-tier model and
+fails over automatically between Google Gemini and NVIDIA NIM (Nemotron 3.5):
 
-  ModelTier.FAST       → assess_intent, synthesize_report
-    1. Google Gemini   (gemini-3.1-flash-lite → gemini-3.5-flash-lite)
-    2. Groq Free Tier  (llama-3.1-8b-instant)           [if GROQ_API_KEY set]
-    3. OpenRouter Free (llama-3.1-8b-instruct:free)     [if OPENROUTER_API_KEY set]
+  ModelTier.FAST (small/fast)
+    - Used for: assess_intent, synthesize_report, and simple single-metric SQL
+    - Primary:  Gemini  (gemini-3.1-flash-lite → gemini-3.5-flash-lite)
+    - Failover: NVIDIA  (nvidia/nemotron-3.5-lightning-30b-a3b)
 
-  ModelTier.REASONING  → generate_sql & self-correction retries
-    1. Google Gemini   (gemini-3.7-flash → gemini-3.5-flash → gemini-3.1-flash-lite)
-    2. Groq Free Tier  (llama-3.3-70b-versatile)        [if GROQ_API_KEY set]
-    3. OpenRouter Free (llama-3.3-70b-instruct:free)    [if OPENROUTER_API_KEY set]
+  ModelTier.REASONING (medium/large)
+    - Used for: complex analytical SQL generation & self-correction retries
+    - Primary:  Gemini  (gemini-3.7-flash → gemini-3.5-flash → gemini-3.1-flash-lite)
+    - Failover: NVIDIA  (nvidia/nemotron-3.5-super-vl-120b-a12b)
 """
 from __future__ import annotations
 
+import re
 from enum import Enum
 from typing import Any
 
@@ -22,10 +24,30 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 
 from finquery.config import settings
 
+_COMPLEX_SQL_KEYWORDS = {
+    "average", "avg", "between", "branch", "by", "compare", "comparison",
+    "delinquency", "delinquent", "exposure", "growth", "monthly", "npl",
+    "per", "quarterly", "rate", "ratio", "region", "segment", "top",
+    "trend", "versus", "vs", "yearly",
+}
+
 
 class ModelTier(str, Enum):
     FAST = "fast"
     REASONING = "reasoning"
+
+
+def select_sql_tier(query: str, retry_count: int = 0) -> ModelTier:
+    """
+    Route SQL generation to FAST for simple lookups or REASONING for
+    multi-dimensional analytics and self-correction retries.
+    """
+    if retry_count > 0:
+        return ModelTier.REASONING
+    tokens = set(re.findall(r"[a-z0-9_]+", query.lower()))
+    if tokens & _COMPLEX_SQL_KEYWORDS:
+        return ModelTier.REASONING
+    return ModelTier.FAST
 
 
 def _is_valid_key(key: str | None) -> bool:
@@ -50,6 +72,9 @@ def _gemini_models_for_tier(tier: ModelTier) -> list[str]:
     return ordered
 
 
+_LLM_TIMEOUT_SECONDS = 12
+
+
 def _build_candidates(tier: ModelTier) -> list[Any]:
     candidates: list[Any] = []
 
@@ -61,50 +86,34 @@ def _build_candidates(tier: ModelTier) -> list[Any]:
                     model=model_name,
                     google_api_key=settings.gemini_api_key,
                     temperature=0,
-                    max_retries=1,
+                    max_retries=0,
+                    timeout=_LLM_TIMEOUT_SECONDS,
                 )
             )
 
-    # 2. Groq (Free tier failover)
-    if _is_valid_key(settings.groq_api_key):
-        from langchain_groq import ChatGroq
-
-        groq_model = (
-            settings.groq_reasoning_model
-            if tier == ModelTier.REASONING
-            else settings.groq_fast_model
-        )
-        candidates.append(
-            ChatGroq(
-                model=groq_model,
-                api_key=settings.groq_api_key,
-                temperature=0,
-                max_retries=1,
-            )
-        )
-
-    # 3. OpenRouter (:free models failover)
-    if _is_valid_key(settings.openrouter_api_key):
+    # 2. NVIDIA NIM (Free-tier Nemotron failover via OpenAI-compatible endpoint)
+    if _is_valid_key(settings.nvidia_api_key):
         from langchain_openai import ChatOpenAI
 
-        or_model = (
-            settings.openrouter_reasoning_model
+        nvidia_model = (
+            settings.nvidia_reasoning_model
             if tier == ModelTier.REASONING
-            else settings.openrouter_fast_model
+            else settings.nvidia_fast_model
         )
         candidates.append(
             ChatOpenAI(
-                model=or_model,
-                api_key=settings.openrouter_api_key,
-                base_url="https://openrouter.ai/api/v1",
+                model=nvidia_model,
+                api_key=settings.nvidia_api_key,
+                base_url=settings.nvidia_base_url,
                 temperature=0,
-                max_retries=1,
+                max_retries=0,
+                timeout=_LLM_TIMEOUT_SECONDS,
             )
         )
 
     if not candidates:
         raise ValueError(
-            "No LLM provider configured. Set GEMINI_API_KEY (or GROQ_API_KEY / OPENROUTER_API_KEY) in .env."
+            "No LLM provider configured. Set GEMINI_API_KEY or NVIDIA_API_KEY in .env."
         )
 
     return candidates
@@ -113,7 +122,7 @@ def _build_candidates(tier: ModelTier) -> list[Any]:
 def get_structured_llm(schema: type, tier: ModelTier = ModelTier.FAST) -> Any:
     """
     Build a structured-output runnable for `tier` with automatic
-    multi-model & multi-provider failover.
+    multi-model & cross-provider failover.
     """
     candidates = _build_candidates(tier)
     structured = [llm.with_structured_output(schema) for llm in candidates]
@@ -127,15 +136,19 @@ def get_routing_summary() -> dict[str, Any]:
     providers: list[str] = []
     if _is_valid_key(settings.gemini_api_key):
         providers.append("gemini")
-    if _is_valid_key(settings.groq_api_key):
-        providers.append("groq")
-    if _is_valid_key(settings.openrouter_api_key):
-        providers.append("openrouter")
+    if _is_valid_key(settings.nvidia_api_key):
+        providers.append("nvidia")
 
     return {
         "active_providers": providers,
         "tiers": {
-            "fast": settings.gemini_fast_model,
-            "reasoning": settings.gemini_reasoning_model,
+            "fast": {
+                "gemini": settings.gemini_fast_model,
+                "nvidia": settings.nvidia_fast_model,
+            },
+            "reasoning": {
+                "gemini": settings.gemini_reasoning_model,
+                "nvidia": settings.nvidia_reasoning_model,
+            },
         },
     }

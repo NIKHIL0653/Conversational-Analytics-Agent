@@ -1,0 +1,17 @@
+.venv/
+.git/
+.github/
+.env
+.env.*
+!.env.example
+credentials/
+data/
+tests/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.pyc
+*.pyo
+*.duckdb
+*.db
+SETUP_GUIDE.md

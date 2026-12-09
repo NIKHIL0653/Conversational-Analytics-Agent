@@ -32,10 +32,11 @@ FinQuery uses Google Gemini (`gemini-3.1-flash-lite`, with automatic fallbacks) 
 3. Click **"Create API key"** (select an existing Google Cloud project or create a new one when prompted).
 4. Copy the generated key (starts with `AIza...`).
 
-### Step 2b (Optional): Free-Tier Multi-Provider Failover Keys
-If Gemini hits rate limits or `503` high-demand spikes, FinQuery automatically fails over to free-tier **Groq** and **OpenRouter** models:
-1. **Groq (Free Tier)**: Go to [https://console.groq.com/keys](https://console.groq.com/keys) → **Create API Key** → paste into `GROQ_API_KEY=` in `.env`.
-2. **OpenRouter (`:free` models)**: Go to [https://openrouter.ai/keys](https://openrouter.ai/keys) → **Create Key** → paste into `OPENROUTER_API_KEY=` in `.env`.
+### Step 2b (Optional): Free-Tier Failover with NVIDIA NIM (Nemotron)
+If Gemini hits rate limits or `503` high-demand spikes, FinQuery automatically fails over to **NVIDIA NIM** free-tier Nemotron models:
+1. Go to [https://build.nvidia.com/](https://build.nvidia.com/) and sign in.
+2. Open any model (e.g., `nvidia/nemotron-3.5-lightning-30b-a3b`) → click **Get API Key** → **Generate Key**.
+3. Paste the key (`nvapi-...`) into `NVIDIA_API_KEY=` in `.env`.
 
 ---
 
@@ -55,8 +56,9 @@ GEMINI_MODEL=gemini-3.1-flash-lite
 GEMINI_FAST_MODEL=gemini-3.1-flash-lite
 GEMINI_REASONING_MODEL=gemini-3.7-flash
 
-GROQ_API_KEY=
-OPENROUTER_API_KEY=
+NVIDIA_API_KEY=
+NVIDIA_FAST_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b
+NVIDIA_REASONING_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b
 
 SCHEMA_TOP_K=3
 SEMANTIC_CACHE_ENABLED=true
@@ -124,7 +126,105 @@ Run the included seed helper once to create the `finquery_banking` dataset and u
 uv run python -m finquery.warehouse.seed_bigquery
 ```
 
-Restart the FastAPI backend, and the Streamlit header badge will switch to **`BIGQUERY · Connected`**.
+Restart the FastAPI backend, and the UI header badge will switch to **`BIGQUERY · Connected`**.
+
+---
+
+## Step 6: Test the Docker Container Locally (Optional)
+
+Start **Docker Desktop**, then build and run the container locally:
+
+```powershell
+cd C:\Users\nikhil\Projects\finquery-agent
+docker build -t finquery:latest .
+docker run --rm -p 8080:8080 --env-file .env -e WAREHOUSE_BACKEND=duckdb finquery:latest
+```
+Open **[http://localhost:8080](http://localhost:8080)** to verify the containerized app works.
+
+---
+
+## Step 7: Host on Google Cloud Run & Get Your Live Public Link
+
+FinQuery includes a production [Dockerfile](./Dockerfile) and a GitHub Actions CI/CD workflow ([ci-deploy.yml](./.github/workflows/ci-deploy.yml)). On Cloud Run, the container uses **IAM Service Account identity** to access BigQuery—no JSON key file needed.
+
+### 7.1 Install & Initialize Google Cloud CLI
+1. Install the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install).
+2. Authenticate and select your project:
+   ```powershell
+   gcloud auth login
+   gcloud config set project YOUR_PROJECT_ID
+   ```
+
+### 7.2 Enable Required GCP APIs
+```powershell
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com secretmanager.googleapis.com artifactregistry.googleapis.com bigquery.googleapis.com
+```
+
+### 7.3 Store API Keys in Secret Manager (PowerShell-safe, no trailing newline)
+```powershell
+[System.IO.File]::WriteAllText("$PWD\gemini.tmp", "YOUR_GEMINI_API_KEY")
+gcloud secrets create GEMINI_API_KEY --data-file="$PWD\gemini.tmp"
+Remove-Item "$PWD\gemini.tmp"
+
+[System.IO.File]::WriteAllText("$PWD\nvidia.tmp", "YOUR_NVIDIA_API_KEY")
+gcloud secrets create NVIDIA_API_KEY --data-file="$PWD\nvidia.tmp"
+Remove-Item "$PWD\nvidia.tmp"
+```
+
+### 7.4 Create a Dedicated Cloud Run Service Account (Least Privilege)
+```powershell
+gcloud iam service-accounts create finquery-runner --display-name="FinQuery Cloud Run SA"
+
+# Grant BigQuery read + query permissions
+gcloud projects add-iam-policy-binding YOUR_PROJECT_ID `
+  --member="serviceAccount:finquery-runner@YOUR_PROJECT_ID.iam.gserviceaccount.com" `
+  --role="roles/bigquery.jobUser"
+
+gcloud projects add-iam-policy-binding YOUR_PROJECT_ID `
+  --member="serviceAccount:finquery-runner@YOUR_PROJECT_ID.iam.gserviceaccount.com" `
+  --role="roles/bigquery.dataViewer"
+
+# Allow Cloud Run to read your secrets
+gcloud secrets add-iam-policy-binding GEMINI_API_KEY `
+  --member="serviceAccount:finquery-runner@YOUR_PROJECT_ID.iam.gserviceaccount.com" `
+  --role="roles/secretmanager.secretAccessor"
+
+gcloud secrets add-iam-policy-binding NVIDIA_API_KEY `
+  --member="serviceAccount:finquery-runner@YOUR_PROJECT_ID.iam.gserviceaccount.com" `
+  --role="roles/secretmanager.secretAccessor"
+```
+
+### 7.5 Deploy to Cloud Run & Get Your Live URL
+```powershell
+gcloud run deploy finquery `
+  --source . `
+  --region us-central1 `
+  --service-account="finquery-runner@YOUR_PROJECT_ID.iam.gserviceaccount.com" `
+  --allow-unauthenticated `
+  --min-instances 0 `
+  --max-instances 1 `
+  --memory 1Gi `
+  --set-env-vars "WAREHOUSE_BACKEND=bigquery,BQ_PROJECT_ID=YOUR_PROJECT_ID,BQ_DATASET=finquery_banking" `
+  --set-secrets "GEMINI_API_KEY=GEMINI_API_KEY:latest,NVIDIA_API_KEY=NVIDIA_API_KEY:latest"
+```
+When deployment finishes, `gcloud` prints your live HTTPS link:
+```text
+Service URL: https://finquery-xxxxxxxxxx-uc.a.run.app
+```
+You can also retrieve the URL anytime with:
+```powershell
+gcloud run services describe finquery --region us-central1 --format="value(status.url)"
+```
+Verify `/api/v1/health` on your live URL (`https://.../api/v1/health`) shows `"warehouse_connected": true` and `"llm_configured": true`, then add the link to your resume and GitHub `README.md`!
+
+---
+
+## Step 8 (Optional): Auto-Deploy on Push via GitHub Actions
+
+[ci-deploy.yml](./.github/workflows/ci-deploy.yml) automatically runs `pytest` on every push/PR to `main`. To also auto-deploy to Cloud Run on push to `main`:
+1. In your GitHub repo **Settings → Secrets and variables → Actions**:
+   - Add **Variable**: `GCP_PROJECT_ID`
+   - Add **Secrets**: `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_DEPLOY_SA`
 
 ---
 
@@ -133,5 +233,6 @@ Restart the FastAPI backend, and the Streamlit header badge will switch to **`BI
 | Issue | Fix |
 |---|---|
 | `GEMINI_API_KEY` validation error on startup | Ensure `.env` exists in `finquery-agent/` and `GEMINI_API_KEY` is set. |
-| Streamlit shows `Disconnected` | Make sure the FastAPI server (`uvicorn`) is running on port `8000`. |
-| BigQuery `403 Access Denied` | Verify the service account has both `BigQuery Job User` and `BigQuery Data Viewer`/`Editor`. |
+| API unreachable on localhost | Make sure `uvicorn` is running on port `8000`. |
+| BigQuery `403 Access Denied` | Verify the service account has both `roles/bigquery.jobUser` and `roles/bigquery.dataViewer`. |
+| Cloud Run `503` / cold start | With `--min-instances 0`, the first request after idle takes ~3–5s to wake the container. |

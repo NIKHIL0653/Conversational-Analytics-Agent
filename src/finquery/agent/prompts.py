@@ -26,6 +26,32 @@ Guiding principles:
 """
 
 
+def plan_or_clarify_prompt(conversation_history: str) -> str:
+    dialect = settings.warehouse_backend.value
+    return f"""{SYSTEM_PERSONA}
+
+{_schema_ctx(conversation_history)}
+
+## YOUR TASK
+Review the conversation below. Decide if the user's latest question is:
+  - "clear": you know which metric/entity they want and can write a valid {dialect} SQL query now.
+    * IMPORTANT: If the user asks for a specific metric or breakdown (e.g., "delinquency rate by loan type", "top 5 branches by loan principal") without a date range, treat it as "clear", query all available data, and note "All-time data" in assumptions.
+  - "ambiguous": ONLY when the core metric or entity itself is genuinely vague (e.g., "How are our loans doing?", "Show me branch performance"). Provide up to 3 clarifying questions and quick-reply options.
+  - "out_of_scope": unrelated to the banking schema (e.g., weather, stock prices).
+
+When status="clear", you MUST populate `sql_plan` following these SQL rules:
+  1. Only reference tables and columns in the DATABASE SCHEMA above.
+  2. Never SELECT raw PII columns (full_name, email). You may COUNT or aggregate them.
+  3. Always include a LIMIT clause (use LIMIT 100 unless the user asks for more).
+  4. Use {dialect}-compatible SQL syntax.
+  5. Join tables using the documented foreign-key relationships.
+  6. Prefer readable aliases and meaningful column names.
+
+## CONVERSATION
+{conversation_history}
+"""
+
+
 def assess_intent_prompt(conversation_history: str) -> str:
     return f"""{SYSTEM_PERSONA}
 

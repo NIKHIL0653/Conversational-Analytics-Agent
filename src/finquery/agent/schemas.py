@@ -88,6 +88,39 @@ class SQLPlan(BaseModel):
     )
 
 
+class QueryDecision(BaseModel):
+    """
+    Combined Stage 1 + Stage 2 structured output.
+    Classifies intent AND produces the SQLPlan in a single LLM call when clear.
+    """
+    status: IntentStatus = Field(
+        description=(
+            "'clear' if the question can be answered with SQL right now (even if no date "
+            "filter was given — default to all-time data), 'ambiguous' ONLY if the core "
+            "metric or entity is genuinely unclear, 'out_of_scope' if unrelated to banking."
+        )
+    )
+    reasoning: str = Field(
+        description="One-sentence explanation of the intent classification."
+    )
+    clarifying_questions: list[str] = Field(
+        default_factory=list,
+        description="Up to 3 targeted clarifying questions when status='ambiguous'.",
+    )
+    suggested_options: list[str] = Field(
+        default_factory=list,
+        description="Quick-reply chip options when status='ambiguous'.",
+    )
+    out_of_scope_message: str = Field(
+        default="",
+        description="Polite explanation when status='out_of_scope'.",
+    )
+    sql_plan: SQLPlan | None = Field(
+        default=None,
+        description="Required when status='clear'. Must be null otherwise.",
+    )
+
+
 # ── Stage 3: Executive Report ─────────────────────────────────────────────────
 
 class ChartType(str, Enum):
