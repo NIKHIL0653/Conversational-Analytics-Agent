@@ -1,6 +1,6 @@
 # FinQuery — Enterprise Conversational Analytics Agent
 
-**FinQuery** is a production-style conversational analytics agent built for financial banking. It enables non-technical business users (branch managers, risk officers, executives) to ask analytical questions in plain English, resolves ambiguous queries through **Human-in-the-Loop (HITL)** clarification, enforces **AST-level SQL guardrails**, executes queries against **Google BigQuery** or **DuckDB**, and outputs structured **Executive Reports**.
+**FinQuery** is an enterprise grade conversational analytics agent built for financial banking. It enables non-technical business users (branch managers, risk officers, executives) to ask analytical questions in plain English, resolves ambiguous queries through **Human-in-the-Loop (HITL)** clarification, enforces **AST-level SQL guardrails**, executes queries against **Google BigQuery** or **DuckDB**, and outputs structured **Executive Reports**.
 
 ---
 
