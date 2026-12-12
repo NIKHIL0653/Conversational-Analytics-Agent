@@ -20,11 +20,13 @@ RUN uv sync --frozen --no-dev
 
 # Run as non-root user for container security
 RUN useradd --create-home --shell /bin/bash appuser \
-    && mkdir -p /app/data \
-    && chown -R appuser:appuser /app
+    && mkdir -p /app/data /tmp/finquery_data \
+    && chown -R appuser:appuser /app /tmp/finquery_data
 USER appuser
+
+ENV DATA_DIR="/tmp/finquery_data"
 
 EXPOSE 8080
 
 # Cloud Run injects $PORT (default 8080)
-CMD ["sh", "-c", "uv run --no-sync uvicorn finquery.api.main:app --host 0.0.0.0 --port ${PORT:-8080}"]
+CMD ["sh", "-c", "exec uv run --no-sync uvicorn finquery.api.main:app --host 0.0.0.0 --port ${PORT:-8080}"]

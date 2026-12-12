@@ -202,9 +202,10 @@ gcloud run deploy finquery `
   --service-account="finquery-runner@YOUR_PROJECT_ID.iam.gserviceaccount.com" `
   --allow-unauthenticated `
   --min-instances 0 `
-  --max-instances 1 `
+  --max-instances 10 `
+  --concurrency 80 `
   --memory 1Gi `
-  --set-env-vars "WAREHOUSE_BACKEND=bigquery,BQ_PROJECT_ID=YOUR_PROJECT_ID,BQ_DATASET=finquery_banking" `
+  --set-env-vars "WAREHOUSE_BACKEND=bigquery,BQ_PROJECT_ID=YOUR_PROJECT_ID,BQ_DATASET=finquery_banking,DATA_DIR=/tmp/finquery_data" `
   --set-secrets "GEMINI_API_KEY=GEMINI_API_KEY:latest,NVIDIA_API_KEY=NVIDIA_API_KEY:latest"
 ```
 When deployment finishes, `gcloud` prints your live HTTPS link:
@@ -225,6 +226,28 @@ Verify `/api/v1/health` on your live URL (`https://.../api/v1/health`) shows `"w
 1. In your GitHub repo **Settings → Secrets and variables → Actions**:
    - Add **Variable**: `GCP_PROJECT_ID`
    - Add **Secrets**: `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_DEPLOY_SA`
+
+---
+
+## Step 9: Running Evals & Viewing Observability Metrics
+
+### 9.1 Offline Evals (CI / Zero LLM Cost)
+Checks 100% guardrail block rate on adversarial SQL/PII prompts and Schema RAG Recall@K:
+```powershell
+$env:GEMINI_API_KEY = "test-dummy-key"
+uv run python -m finquery.evals.runner --mode offline
+```
+
+### 9.2 Live End-to-End Evals (LLM-as-a-Judge)
+Runs the full LangGraph agent against `golden_dataset.json` and scores report grounding (1–5):
+```powershell
+uv run python -m finquery.evals.runner --mode live
+```
+Results are saved to `./data/eval_reports/latest_eval.json`.
+
+### 9.3 Live Observability
+- **Operational Metrics API**: `GET /api/v1/metrics` returns total queries, cache hit rate, guardrail block rate, and avg/p95 latency.
+- **Google Cloud Logging**: On Cloud Run, every turn emits structured JSON logs (`trace_id`, `status`, `cache_hit`, `guardrail_pass`, `latency_ms`) directly to Cloud Logging.
 
 ---
 

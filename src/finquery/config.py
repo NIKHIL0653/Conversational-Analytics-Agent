@@ -41,7 +41,8 @@ class Settings(BaseSettings):
     semantic_cache_threshold: float = Field(0.88)
     redis_url: str | None = Field(None, description="Optional Redis URL; defaults to SQLite")
 
-    # --- Warehouse ---
+    # --- Storage & Warehouse ---
+    data_dir: Path = Field(Path("./data"), description="Writable dir for SQLite state/cache (/tmp on Cloud Run)")
     warehouse_backend: WarehouseBackend = Field(WarehouseBackend.DUCKDB)
     duckdb_path: Path = Field(Path("./data/finquery.duckdb"))
 

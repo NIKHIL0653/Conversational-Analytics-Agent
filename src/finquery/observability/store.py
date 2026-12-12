@@ -13,13 +13,20 @@ minimal and makes the audit trail easy to demonstrate in interviews.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-DB_PATH = Path("./data/finquery_audit.db")
+from finquery.config import settings
+
+logger = logging.getLogger("finquery.observability")
+
+
+def _get_db_path() -> Path:
+    return settings.data_dir / "finquery_audit.db"
 
 CREATE_SESSIONS = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -46,8 +53,9 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 
 @contextmanager
 def _db():
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(str(DB_PATH))
+    db_path = _get_db_path()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(db_path))
     con.row_factory = sqlite3.Row
     try:
         con.execute(CREATE_SESSIONS)
@@ -158,3 +166,87 @@ def get_audit_logs(limit: int = 50) -> list[dict[str, Any]]:
             "SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?", (limit,)
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+def get_metrics_summary() -> dict[str, Any]:
+    """Aggregate operational metrics from audit_logs for /api/v1/metrics."""
+    with _db() as con:
+        rows = con.execute(
+            "SELECT status, guardrail_pass, latency_ms FROM audit_logs"
+        ).fetchall()
+
+    total = len(rows)
+    if total == 0:
+        return {
+            "total_queries": 0,
+            "by_status": {},
+            "cache_hit_rate": 0.0,
+            "guardrail_block_rate": 0.0,
+            "avg_latency_ms": 0.0,
+            "p95_latency_ms": 0.0,
+        }
+
+    by_status: dict[str, int] = {}
+    latencies: list[float] = []
+    blocked = 0
+    cache_hits = 0
+
+    for r in rows:
+        st = r["status"]
+        by_status[st] = by_status.get(st, 0) + 1
+        if st == "cache_hit":
+            cache_hits += 1
+        if st == "blocked" or r["guardrail_pass"] == 0:
+            blocked += 1
+        if r["latency_ms"] is not None:
+            latencies.append(float(r["latency_ms"]))
+
+    latencies.sort()
+    avg_lat = round(sum(latencies) / len(latencies), 2) if latencies else 0.0
+    p95_idx = min(len(latencies) - 1, int(0.95 * len(latencies))) if latencies else 0
+    p95_lat = round(latencies[p95_idx], 2) if latencies else 0.0
+
+    return {
+        "total_queries": total,
+        "by_status": by_status,
+        "cache_hit_rate": round(cache_hits / total, 4),
+        "guardrail_block_rate": round(blocked / total, 4),
+        "avg_latency_ms": avg_lat,
+        "p95_latency_ms": p95_lat,
+    }
+
+
+def emit_turn_log(
+    *,
+    trace_id: str,
+    session_id: str,
+    status: str,
+    latency_ms: float,
+    cache_hit: bool = False,
+    guardrail_pass: bool | None = None,
+    row_count: int | None = None,
+    project_id: str | None = None,
+) -> dict[str, Any]:
+    """
+    Emit a structured JSON log line to stdout.
+    Google Cloud Run ingests stdout JSON directly into Cloud Logging with
+    trace correlation when `logging.googleapis.com/trace` is present.
+    """
+    severity = "ERROR" if status == "error" else ("WARNING" if status == "blocked" else "INFO")
+    record: dict[str, Any] = {
+        "severity": severity,
+        "event": "finquery_turn",
+        "trace_id": trace_id,
+        "session_id": session_id,
+        "status": status,
+        "cache_hit": cache_hit,
+        "guardrail_pass": guardrail_pass,
+        "row_count": row_count,
+        "latency_ms": round(latency_ms, 2),
+        "timestamp": _now(),
+    }
+    if project_id:
+        record["logging.googleapis.com/trace"] = f"projects/{project_id}/traces/{trace_id}"
+
+    print(json.dumps(record), flush=True)
+    return record

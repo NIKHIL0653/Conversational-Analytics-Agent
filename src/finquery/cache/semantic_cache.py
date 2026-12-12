@@ -180,6 +180,7 @@ def get_semantic_cache() -> SemanticCache:
         from finquery.config import settings
 
         _default_cache = SemanticCache(
+            db_path=settings.data_dir / "finquery_cache.db",
             ttl_seconds=settings.semantic_cache_ttl_seconds,
             similarity_threshold=settings.semantic_cache_threshold,
         )

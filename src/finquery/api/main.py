@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -30,8 +30,10 @@ from finquery.config import settings
 from finquery.observability.store import (
     append_message,
     delete_session,
+    emit_turn_log,
     get_audit_logs,
     get_history,
+    get_metrics_summary,
     list_sessions,
     log_query,
 )
@@ -192,6 +194,23 @@ def cache_stats() -> dict[str, Any]:
     return {"enabled": settings.semantic_cache_enabled, **get_semantic_cache().stats()}
 
 
+@app.get("/api/v1/metrics", tags=["Observability"])
+def metrics() -> dict[str, Any]:
+    """Returns aggregated operational & latency metrics for monitoring."""
+    return {
+        **get_metrics_summary(),
+        "cache": {"enabled": settings.semantic_cache_enabled, **get_semantic_cache().stats()},
+    }
+
+
+def _extract_trace_id(request: Request | None) -> str:
+    if request is not None:
+        header = request.headers.get("X-Cloud-Trace-Context", "")
+        if header:
+            return header.split("/")[0]
+    return uuid.uuid4().hex
+
+
 @app.delete("/api/v1/cache", tags=["Observability"])
 def cache_clear() -> dict[str, bool]:
     """Clears the semantic query cache."""
@@ -200,7 +219,7 @@ def cache_clear() -> dict[str, bool]:
 
 
 @app.post("/api/v1/chat", response_model=ChatResponse, tags=["Agent"])
-def chat(req: ChatRequest) -> ChatResponse:
+def chat(req: ChatRequest, request: Request) -> ChatResponse:
     """
     Main conversational endpoint.
     
@@ -211,6 +230,36 @@ def chat(req: ChatRequest) -> ChatResponse:
     """
     t0 = time.perf_counter()
     session_id = req.session_id
+    trace_id = _extract_trace_id(request)
+
+    def _record(
+        status: str,
+        *,
+        sql: str | None = None,
+        guardrail_pass: bool | None = None,
+        row_count: int | None = None,
+        cache_hit: bool = False,
+        latency_ms: float,
+    ) -> None:
+        log_query(
+            session_id,
+            req.message,
+            status,
+            sql_generated=sql,
+            guardrail_pass=guardrail_pass,
+            row_count=row_count,
+            latency_ms=latency_ms,
+        )
+        emit_turn_log(
+            trace_id=trace_id,
+            session_id=session_id,
+            status=status,
+            latency_ms=latency_ms,
+            cache_hit=cache_hit,
+            guardrail_pass=guardrail_pass,
+            row_count=row_count,
+            project_id=settings.bq_project_id,
+        )
 
     # Persist user message to audit store
     append_message(session_id, "user", req.message)
@@ -226,13 +275,12 @@ def chat(req: ChatRequest) -> ChatResponse:
             cached["latency_ms"] = latency_ms
             resp = ChatResponse(**cached)
             append_message(session_id, "assistant", resp.headline, payload=resp.model_dump())
-            log_query(
-                session_id,
-                req.message,
+            _record(
                 "cache_hit",
-                sql_generated=resp.sql,
+                sql=resp.sql,
                 guardrail_pass=True,
                 row_count=resp.row_count,
+                cache_hit=True,
                 latency_ms=latency_ms,
             )
             return resp
@@ -260,7 +308,7 @@ def chat(req: ChatRequest) -> ChatResponse:
             "GEMINI_API_KEY is not configured. Open `.env`, replace `your-gemini-api-key-here` "
             "with your key from https://aistudio.google.com/app/apikey, and restart the FastAPI server."
         )
-        log_query(session_id, req.message, "error", latency_ms=round(latency_ms, 2))
+        _record("error", latency_ms=round(latency_ms, 2))
         return ChatResponse(
             session_id=session_id,
             status="error",
@@ -278,7 +326,7 @@ def chat(req: ChatRequest) -> ChatResponse:
                 "Invalid GEMINI_API_KEY. Please check your key in `.env` "
                 "(https://aistudio.google.com/app/apikey) and restart the FastAPI server."
             )
-        log_query(session_id, req.message, "error", latency_ms=round(latency_ms, 2))
+        _record("error", latency_ms=round(latency_ms, 2))
         return ChatResponse(
             session_id=session_id,
             status="error",
@@ -308,7 +356,7 @@ def chat(req: ChatRequest) -> ChatResponse:
             "Clarifying questions: " + "; ".join(questions),
             payload=resp.model_dump(),
         )
-        log_query(session_id, req.message, "clarification_needed", latency_ms=round(latency_ms, 2))
+        _record("clarification_needed", latency_ms=round(latency_ms, 2))
         return resp
 
     # ── Out of scope ──────────────────────────────────────────────────────
@@ -320,7 +368,7 @@ def chat(req: ChatRequest) -> ChatResponse:
             latency_ms=round(latency_ms, 2),
         )
         append_message(session_id, "assistant", resp.error_message, payload=resp.model_dump())
-        log_query(session_id, req.message, "out_of_scope", latency_ms=round(latency_ms, 2))
+        _record("out_of_scope", latency_ms=round(latency_ms, 2))
         return resp
 
     # ── Blocked / max retries exhausted ──────────────────────────────────
@@ -337,10 +385,7 @@ def chat(req: ChatRequest) -> ChatResponse:
             latency_ms=round(latency_ms, 2),
         )
         append_message(session_id, "assistant", err, payload=resp.model_dump())
-        log_query(
-            session_id, req.message, "blocked",
-            sql_generated=sql, guardrail_pass=False, latency_ms=round(latency_ms, 2),
-        )
+        _record("blocked", sql=sql, guardrail_pass=False, latency_ms=round(latency_ms, 2))
         return resp
 
     # ── Completed: executive report ───────────────────────────────────────
@@ -369,9 +414,10 @@ def chat(req: ChatRequest) -> ChatResponse:
         get_semantic_cache().store(req.message, backend=backend_name, payload=resp.model_dump())
 
     append_message(session_id, "assistant", report.get("headline", ""), payload=resp.model_dump())
-    log_query(
-        session_id, req.message, "completed",
-        sql_generated=sql, guardrail_pass=True,
+    _record(
+        "completed",
+        sql=sql,
+        guardrail_pass=True,
         row_count=qr.get("row_count", 0),
         latency_ms=round(latency_ms, 2),
     )
